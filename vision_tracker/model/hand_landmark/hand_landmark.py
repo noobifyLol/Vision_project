@@ -317,7 +317,9 @@ class HandLandmark(object):
                 new_coord = rotation_matrix.dot(coord_arr.T)
                 x_ls = new_coord[0]
                 y_ls = new_coord[1]
-                keypoints.append([int(x_ls), int(y_ls)])
+                px = int(round(float(np.asarray(x_ls).reshape(-1)[0])))
+                py = int(round(float(np.asarray(y_ls).reshape(-1)[0])))
+                keypoints.append([px, py])
 
             rotated_image_width = rotated_image.shape[1]
             rotated_image_height = rotated_image.shape[0]
