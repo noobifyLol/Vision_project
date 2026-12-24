@@ -1,6 +1,8 @@
 #!/usr/bin/env python
 
 import csv
+import os
+import json
 import copy
 import argparse
 import itertools
@@ -171,7 +173,7 @@ def main():
             break
         image = image if args.disable_image_flip else cv.flip(image, 1) # ミラー表示
         debug_image = copy.deepcopy(image)
-
+        tip = None
         # 検出実施 #############################################################
 
         # ============================================================= PalmDetection
@@ -334,7 +336,7 @@ def main():
                 pre_processed_point_histories = []
                 for (trackid, x1y1), landmark, rotated_image_size_leftright, not_rotate_rect in \
                     zip(palm_trackid_box_x1y1s.items(), hand_landmarks, rotated_image_size_leftrights, not_rotate_rects):
-
+                    tip = landmark[8]
                     x1, y1 = x1y1
                     rotated_image_width, _, left_hand_0_or_right_hand_1 = rotated_image_size_leftright
                     thick_coef = rotated_image_width / 400
@@ -513,6 +515,16 @@ def main():
         cv.imshow('Hand Gesture Recognition', debug_image)
         video_writer.write(debug_image)
 
+        point_data = {
+            "hand": tip is not None,
+            "x": int(tip[0]) if tip is not None else -1,
+            "y": int(tip[1]) if tip is not None else -1
+        }
+
+        with open(os.path.join(os.path.dirname(__file__), "point.json"), "w") as f:
+            json.dump(point_data, f)
+
+        cv.imwrite(os.path.join(os.path.dirname(__file__), "frame.jpg"), debug_image)
     if video_writer:
         video_writer.release()
     if cap:
