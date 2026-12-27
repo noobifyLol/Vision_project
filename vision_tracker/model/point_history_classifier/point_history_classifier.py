@@ -50,6 +50,8 @@ class PointHistoryClassifier(object):
         # Model loading
         session_option = onnxruntime.SessionOptions()
         session_option.log_severity_level = 3
+        # Idle threads sleep instead of busy-waiting, so the models don't fight over the CPU.
+        session_option.add_session_config_entry("session.intra_op.allow_spinning", "0")
         self.onnx_session = onnxruntime.InferenceSession(
             model_path,
             sess_options=session_option,

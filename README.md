@@ -4,6 +4,10 @@ Vision Project is a webcam tool that watches where a student points and helps wi
 
 **Status:** early prototype. Real-time hand detection and pointing recognition work today. Reading the word, explaining it and the word list are planned and not built yet.
 
+![Two hands tracked in the Java window](docs/images/before-lag.jpg)
+
+*From our screen recording, before the lag fix (6 FPS).*
+
 ## Features
 
 Working now:
@@ -13,6 +17,7 @@ Working now:
 - Recognizes three hand signs: Open, Close and Pointer
 - Tracks fingertip movement as Stop, Clockwise, Counter Clockwise or Move
 - Shows the results and an FPS counter on the video
+- Streams the video and fingertip position live to a Java window
 - Lets you record new training data and retrain both classifiers
 
 Planned:
@@ -33,18 +38,21 @@ The pipeline lives in `vision_tracker/` and runs every frame:
 4. A small classifier labels the hand sign (Open, Close or Pointer).
 5. A second classifier reads the recent fingertip path as a gesture.
 6. The frame is drawn with boxes, labels and the FPS.
+7. The frame and fingertip position are sent to the Java app over a local socket (port 5005).
+8. Java shows the frame and draws a red dot on the fingertip.
 
 ## Tech stack
 
 - Python 3, OpenCV (`opencv-contrib-python`) and ONNX Runtime for the vision pipeline
 - Pretrained ONNX models, plus training notebooks and CSV training data
-- Java 21 and Gradle in `app/` (currently the Gradle starter app)
+- Java 21 and Gradle in `app/` (Swing window that shows the live tracking)
 
 ## Project structure
 
 ```
 Vision_project/
-├── app/                     Java app (Gradle starter, prints "Hello World!")
+├── app/                     Java window that shows the live tracking
+├── docs/                    Write-ups and pictures
 ├── gradle/, gradlew         Gradle wrapper
 └── vision_tracker/
     ├── app.py               Live demo and training data logger
@@ -53,7 +61,7 @@ Vision_project/
     │   ├── hand_landmark/           21 point hand landmark model
     │   ├── keypoint_classifier/     Hand sign model, data and labels
     │   └── point_history_classifier/  Finger gesture model, data and labels
-    ├── utils/               FPS counter and image helpers
+    ├── utils/               FPS counter, image helpers and the Java stream
     ├── keypoint_classification.ipynb       Retrain hand signs
     └── point_history_classification.ipynb  Retrain finger gestures
 ```
@@ -80,6 +88,8 @@ Options:
 | `--image` | none | Run on a still image instead of the camera |
 | `--min_detection_confidence` | 0.6 | How sure the hand detector must be |
 | `--disable_image_flip` | off | Turn off the mirror view |
+| `--port` | 5005 | Local port the Java app connects to (must match `PORT` in `App.java`) |
+| `--record` | off | Save the annotated video to `output.mp4` (slower) |
 
 Keys while it runs:
 
@@ -98,7 +108,7 @@ Keys while it runs:
 ./gradlew run
 ```
 
-Needs Java 21. Right now it prints "Hello World!".
+Needs Java 21. Run `python app.py` in another terminal. You can start them in either order, because Java keeps trying until Python is ready.
 
 ## Retraining the models
 
@@ -113,6 +123,22 @@ The original pipeline crashed on current NumPy because some model outputs came b
 
 - `utils/utils.py`: the rotation angle is converted to a plain number before `cv2.getRotationMatrix2D`
 - `model/hand_landmark/hand_landmark.py`: keypoint coordinates and the left or right hand value are converted to plain numbers
+
+### Lag fix (December 2026)
+
+The Java window was slow and glitchy. With both apps running on battery, it went from about 5 to about 10 FPS, and the picture went from about 265 ms old to about 122 ms old. These were tests with a sample photo, not a live webcam.
+
+- Python and Java now talk over a local socket instead of `frame.jpg` and `point.json`
+- The AI models no longer waste CPU while idle
+- Only the newest webcam frame is used
+- The red dot stays on one hand when two are visible
+- `output.mp4` is only saved with `--record`
+
+| Before (dot jumps between hands) | After (dot stays on one hand, test photo) |
+|---|---|
+| ![Before](docs/images/before-dot-jumps.jpg) | ![After](docs/images/after-two-hands.jpg) |
+
+Details, before/after code and notes on reaching 30 FPS are in [docs/lag-fix.md](docs/lag-fix.md).
 
 ## Roadmap
 

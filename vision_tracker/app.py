@@ -1,8 +1,6 @@
 #!/usr/bin/env python
 
 import csv
-import os
-import json
 import copy
 import argparse
 import itertools
@@ -14,6 +12,7 @@ import cv2 as cv
 import numpy as np
 
 from utils import CvFpsCalc
+from utils.stream import JavaStreamer, LatestFrameCamera
 from utils.utils import rotate_and_crop_rectangle
 from model import PalmDetection
 from model import HandLandmark
@@ -63,7 +62,19 @@ def get_args():
         help='disable image flip',
         action='store_true',
     )
-
+    parser.add_argument(
+        '-p',
+        '--port',
+        help='local port the Java app connects to',
+        type=int,
+        default=5005,
+    )
+    parser.add_argument(
+        '-r',
+        '--record',
+        help='save the annotated video to output.mp4 (slower)',
+        action='store_true',
+    )
 
     args = parser.parse_args()
 
@@ -96,12 +107,14 @@ def main():
     cap.set(cv.CAP_PROP_FRAME_HEIGHT, cap_height)
     cap_fps = cap.get(cv.CAP_PROP_FPS)
     fourcc = cv.VideoWriter_fourcc('m', 'p', '4', 'v')
-    video_writer = cv.VideoWriter(
-        filename='output.mp4',
-        fourcc=fourcc,
-        fps=cap_fps,
-        frameSize=(cap_width, cap_height),
-    )
+    video_writer = None
+    if args.record:
+        video_writer = cv.VideoWriter(
+            filename='output.mp4',
+            fourcc=fourcc,
+            fps=cap_fps,
+            frameSize=(cap_width, cap_height),
+        )
 
     # モデルロード #############################################################
     palm_detection = PalmDetection(score_threshold=min_detection_confidence)
@@ -151,6 +164,13 @@ def main():
     palm_trackid_cxcy = {}
 
     #  #######################################################################
+    # Start these after the models load, so no frames pile up while loading.
+    # Image/video files are read directly so that no frame is skipped.
+    if not args.image:
+        cap = LatestFrameCamera(cap)
+    streamer = JavaStreamer(port=args.port)
+    tip_trackid = None  # the hand the red dot is following
+
     mode = 0
     wh_ratio = cap_width / cap_height
 
@@ -173,7 +193,7 @@ def main():
             break
         image = image if args.disable_image_flip else cv.flip(image, 1) # ミラー表示
         debug_image = copy.deepcopy(image)
-        tip = None
+        tips = {}  # {trackid: index fingertip [x, y]}
         # 検出実施 #############################################################
 
         # ============================================================= PalmDetection
@@ -336,7 +356,7 @@ def main():
                 pre_processed_point_histories = []
                 for (trackid, x1y1), landmark, rotated_image_size_leftright, not_rotate_rect in \
                     zip(palm_trackid_box_x1y1s.items(), hand_landmarks, rotated_image_size_leftrights, not_rotate_rects):
-                    tip = landmark[8]
+                    tips[trackid] = landmark[8]
                     x1, y1 = x1y1
                     rotated_image_width, _, left_hand_0_or_right_hand_1 = rotated_image_size_leftright
                     thick_coef = rotated_image_width / 400
@@ -513,18 +533,22 @@ def main():
 
         # 画面反映 #############################################################
         cv.imshow('Hand Gesture Recognition', debug_image)
-        video_writer.write(debug_image)
+        if video_writer:
+            video_writer.write(debug_image)
+
+        # Keep following the same hand; only switch when that hand is gone.
+        if tip_trackid not in tips:
+            tip_trackid = min(tips) if tips else None
+        tip = tips.get(tip_trackid)
 
         point_data = {
             "hand": tip is not None,
             "x": int(tip[0]) if tip is not None else -1,
             "y": int(tip[1]) if tip is not None else -1
         }
+        streamer.send(debug_image, point_data)
 
-        with open(os.path.join(os.path.dirname(__file__), "point.json"), "w") as f:
-            json.dump(point_data, f)
-
-        cv.imwrite(os.path.join(os.path.dirname(__file__), "frame.jpg"), debug_image)
+    streamer.close()
     if video_writer:
         video_writer.release()
     if cap:
