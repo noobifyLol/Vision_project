@@ -49,21 +49,23 @@ class LatestFrameCamera(object):
 class JavaStreamer(object):
     """Serves frames to one Java client on this computer only (127.0.0.1).
 
-    Each message is: JSON length, JSON bytes, JPEG length, JPEG bytes.
+    Each message is: JSON length, JSON bytes, JPEG length, JPEG bytes, clean JPEG length,
+    clean JPEG bytes. The clean JPEG has no hand lines or labels, so text on it can be read.
     Lengths are 4-byte big-endian ints, which is what Java's DataInputStream.readInt() expects.
     """
 
     def __init__(self, port=5005, jpeg_quality=80):
         self._jpeg_params = [cv.IMWRITE_JPEG_QUALITY, jpeg_quality]
+        self._clean_params = [cv.IMWRITE_JPEG_QUALITY, 95]  # sharper, for reading text
         self._cond = threading.Condition()
         self._latest = None
         self._server = socket.create_server(('127.0.0.1', port))
         threading.Thread(target=self._loop, daemon=True).start()
 
-    def send(self, image, data):
+    def send(self, image, data, clean_image):
         """Hand over the newest frame and return at once. An unsent older frame is replaced."""
         with self._cond:
-            self._latest = (image, data)
+            self._latest = (image, data, clean_image)
             self._cond.notify()
 
     def _loop(self):
@@ -78,19 +80,19 @@ class JavaStreamer(object):
                     while True:
                         with self._cond:
                             self._cond.wait_for(lambda: self._latest is not None)
-                            image, data = self._latest
+                            latest = self._latest
                             self._latest = None
-                        client.sendall(self._encode(image, data))
+                        client.sendall(self._encode(*latest))
                 except OSError:  # Java window was closed; wait for the next one
                     pass
 
-    def _encode(self, image, data):
-        json_bytes = json.dumps(data).encode('utf-8')
-        jpeg_bytes = cv.imencode('.jpg', image, self._jpeg_params)[1].tobytes()
-        return (
-            struct.pack('>I', len(json_bytes)) + json_bytes
-            + struct.pack('>I', len(jpeg_bytes)) + jpeg_bytes
+    def _encode(self, image, data, clean_image):
+        parts = (
+            json.dumps(data).encode('utf-8'),
+            cv.imencode('.jpg', image, self._jpeg_params)[1].tobytes(),
+            cv.imencode('.jpg', clean_image, self._clean_params)[1].tobytes(),
         )
+        return b''.join(struct.pack('>I', len(part)) + part for part in parts)
 
     def close(self):
         self._server.close()

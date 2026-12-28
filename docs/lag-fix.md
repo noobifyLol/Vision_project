@@ -57,6 +57,8 @@ One message looks like this:
 | JPEG length | 4 bytes (`readInt()`) |
 | JPEG picture | that many bytes |
 
+A clean picture was added to the message later. See [final-project-files.md](final-project-files.md).
+
 The Python side is `JavaStreamer` in `vision_tracker/utils/stream.py`. The Java side is `readFrame` in `App.java`.
 
 ## Fix 2: stop the AI models fighting over the CPU

@@ -544,9 +544,10 @@ def main():
         point_data = {
             "hand": tip is not None,
             "x": int(tip[0]) if tip is not None else -1,
-            "y": int(tip[1]) if tip is not None else -1
+            "y": int(tip[1]) if tip is not None else -1,
+            "mirrored": not args.disable_image_flip  # Java flips text back before reading it
         }
-        streamer.send(debug_image, point_data)
+        streamer.send(debug_image, point_data, clean_image=image)
 
     streamer.close()
     if video_writer:

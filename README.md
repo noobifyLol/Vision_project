@@ -38,7 +38,7 @@ The pipeline lives in `vision_tracker/` and runs every frame:
 4. A small classifier labels the hand sign (Open, Close or Pointer).
 5. A second classifier reads the recent fingertip path as a gesture.
 6. The frame is drawn with boxes, labels and the FPS.
-7. The frame and fingertip position are sent to the Java app over a local socket (port 5005).
+7. The frame, a clean copy of it and the fingertip position are sent to the Java app over a local socket (port 5005).
 8. Java shows the frame and draws a red dot on the fingertip.
 
 ## Tech stack
@@ -46,6 +46,7 @@ The pipeline lives in `vision_tracker/` and runs every frame:
 - Python 3, OpenCV (`opencv-contrib-python`) and ONNX Runtime for the vision pipeline
 - Pretrained ONNX models, plus training notebooks and CSV training data
 - Java 21 and Gradle in `app/` (Swing window that shows the live tracking)
+- Tess4J for reading text from the picture (added, not used yet)
 
 ## Project structure
 
@@ -123,6 +124,16 @@ The original pipeline crashed on current NumPy because some model outputs came b
 
 - `utils/utils.py`: the rotation angle is converted to a plain number before `cv2.getRotationMatrix2D`
 - `model/hand_landmark/hand_landmark.py`: keypoint coordinates and the left or right hand value are converted to plain numbers
+
+### Final project files (December 2026)
+
+The Java app now has a file for each remaining step: `TextReader`, `WordExplainer`, `VocabularyNotebook` and `Speaker`. They are connected to the app, but their logic is still TODO, and so is `SelectionController`.
+
+![The finished layout, shown with temporary test code](docs/images/final-app-layout.jpg)
+
+*Layout test with a sample photo and temporary test code.*
+
+What each file does and what changed: [docs/final-project-files.md](docs/final-project-files.md).
 
 ### Lag fix (December 2026)
 
