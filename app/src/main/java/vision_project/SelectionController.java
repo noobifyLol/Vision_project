@@ -2,94 +2,100 @@ package vision_project;
 
 import java.awt.Point;
 import java.awt.Rectangle;
-import java.util.ArrayList;
 import java.util.List;
 
-/**
- * Lets the user draw a box with their fingertip.
- * Select -> 3, 2, 1 countdown -> 3 seconds of drawing -> box from the min and max x and y.
- */
+// runs the timing: countdown, then drawing, then the box
 public class SelectionController {
 
     public enum State { IDLE, COUNTDOWN, DRAWING, DONE }
 
     private static final long COUNTDOWN_MS = 3000; // 3, 2, 1
-    private static final long DRAW_MS = 3000;      // how long the user has to draw
-    private static final int PADDING = 10;         // extra space around the drawing
-    private static final int MIN_SIZE = 20;        // smaller boxes are treated as mistakes
+
+    private long drawMs = 5000; // how long the user has to draw
+    private boolean endEarly;   // true when the user wants to stop drawing now
 
     private State state = State.IDLE;
-    private long stateStart;
-    private final List<Point> points = new ArrayList<>();
+    private long stateStart; // when the current mode started
+    private final FingerDrawing drawing = new FingerDrawing();
     private Rectangle box;
     private boolean justFinished;
 
-    /**
-     * Called when the Select button is pressed.
-     * TODO: switch to COUNTDOWN, remember the start time (System.currentTimeMillis()),
-     *       clear the old points, set box to null and justFinished to false.
-     */
+    // called when the user picks a time in the window
+    public void setDrawSeconds(int seconds) {
+        drawMs = seconds * 1000L;
+    }
+
+    // called for the button and the space bar: starts a drawing, or ends it early
+    public void press() {
+        if (state == State.IDLE || state == State.DONE) {
+            start();
+        } else if (state == State.DRAWING) {
+            endEarly = true;
+        }
+    }
+
     public void start() {
-        // TODO
+        drawing.clear();
+        box = null;
+        justFinished = false;
+        endEarly = false;
+        changeState(State.COUNTDOWN);
     }
 
-    /**
-     * Called once per camera frame with the newest fingertip position.
-     * hand = false or x/y = -1 means no hand in this frame.
-     * TODO:
-     *  - COUNTDOWN: when COUNTDOWN_MS has passed, switch to DRAWING and restart the timer.
-     *  - DRAWING: if there is a hand, add new Point(x, y) to points.
-     *             When DRAW_MS has passed: box = makeBox(frameWidth, frameHeight),
-     *             switch to DONE and set justFinished = true.
-     *  - IDLE / DONE: do nothing.
-     */
+    // called once per camera frame with the newest fingertip position
     public void update(boolean hand, int x, int y, int frameWidth, int frameHeight) {
-        // TODO
+        if (state == State.DRAWING) {
+            drawing.addPoint(hand, x, y);
+        }
+        checkTime(frameWidth, frameHeight);
     }
 
-    /**
-     * Builds the box around the drawing.
-     * TODO: return null if there are fewer than 2 points.
-     *       Find the min and max x and y of all points.
-     *       Subtract PADDING from the mins and add it to the maxes,
-     *       then keep everything inside 0..frameWidth-1 and 0..frameHeight-1.
-     *       Return null if the width or height is smaller than MIN_SIZE.
-     *       Otherwise return new Rectangle(minX, minY, width, height).
-     */
-    private Rectangle makeBox(int frameWidth, int frameHeight) {
-        // TODO
-        return null;
+    // called for every frame, also when there is no hand, so the time never gets stuck
+    public void checkTime(int frameWidth, int frameHeight) {
+        if (state == State.COUNTDOWN && elapsed() >= COUNTDOWN_MS) {
+            changeState(State.DRAWING);
+        } else if (state == State.DRAWING && (endEarly || elapsed() >= drawMs)) {
+            box = BoundingBox.around(drawing.getPoints(), frameWidth, frameHeight);
+            justFinished = true;
+            changeState(State.DONE);
+        }
     }
 
-    /**
-     * App.java calls this every frame to know when to show the cropped preview.
-     * TODO: return justFinished, then set it back to false (so it is true only once).
-     */
+    // true once after a drawing is finished, then false until the next one
     public boolean consumeJustFinished() {
-        // TODO
-        return false;
+        boolean result = justFinished;
+        justFinished = false;
+        return result;
     }
 
-    /**
-     * Shown as the big 3, 2, 1 on the camera.
-     * TODO: time left in the countdown = COUNTDOWN_MS minus the time since stateStart.
-     *       Convert to whole seconds rounded up (Math.ceil), never below 1.
-     */
+    // the big 3, 2, 1 on the camera
     public int secondsLeft() {
-        // TODO
-        return 3;
+        return Math.max(1, toSeconds(COUNTDOWN_MS - elapsed()));
     }
 
-    /**
-     * Shown in the status text while drawing ("2s left").
-     * TODO: same as secondsLeft() but with DRAW_MS, never below 0.
-     */
+    // shown in the status text while drawing
     public int drawSecondsLeft() {
-        // TODO
-        return 0;
+        return Math.max(0, toSeconds(drawMs - elapsed()));
     }
 
     public State getState() { return state; }
-    public List<Point> getPoints() { return points; }
+    public List<Point> getPoints() { return drawing.getPoints(); }
+    public boolean startsNewLine(int index) { return drawing.startsNewLine(index); }
     public Rectangle getBox() { return box; }
+
+    // switches mode and restarts the stopwatch
+    private void changeState(State newState) {
+        state = newState;
+        stateStart = System.currentTimeMillis();
+    }
+
+    // milliseconds since the current mode started
+    private long elapsed() {
+        return System.currentTimeMillis() - stateStart;
+    }
+
+    // rounds up, so 2.1 seconds shows as 3
+    private static int toSeconds(long milliseconds) {
+        return (int) Math.ceil(milliseconds / 1000.0);
+    }
 }

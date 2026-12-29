@@ -25,9 +25,6 @@ dependencies {
     implementation libs.guava
 
     implementation 'com.google.code.gson:gson:2.11.0'
-
-    // Reads text from pictures (used by TextReader).
-    implementation 'net.sourceforge.tess4j:tess4j:5.23.0'
 }
 
 // Apply a specific Java toolchain to ease working on different environments.

@@ -1,3 +1,4 @@
+
 package vision_project;
 
 import java.awt.BasicStroke;
@@ -5,11 +6,13 @@ import java.awt.BorderLayout;
 import java.awt.Color;
 import java.awt.Dimension;
 import java.awt.Font;
-import java.awt.Graphics;
 import java.awt.Graphics2D;
+import java.awt.Image;
+import java.awt.KeyboardFocusManager;
 import java.awt.Point;
 import java.awt.Rectangle;
 import java.awt.RenderingHints;
+import java.awt.event.KeyEvent;
 import java.awt.image.BufferedImage;
 import java.io.BufferedInputStream;
 import java.io.ByteArrayInputStream;
@@ -17,331 +20,250 @@ import java.io.DataInputStream;
 import java.io.IOException;
 import java.net.Socket;
 import java.nio.charset.StandardCharsets;
-import java.nio.file.Path;
+import java.util.List;
 
 import javax.imageio.ImageIO;
-import javax.swing.BorderFactory;
-import javax.swing.BoxLayout;
 import javax.swing.ImageIcon;
+import javax.swing.BorderFactory;
 import javax.swing.JButton;
+import javax.swing.JComboBox;
 import javax.swing.JFrame;
 import javax.swing.JLabel;
 import javax.swing.JPanel;
-import javax.swing.JScrollPane;
-import javax.swing.JTextArea;
 import javax.swing.SwingUtilities;
-import javax.swing.SwingWorker;
 
+import com.google.gson.JsonElement;
 import com.google.gson.JsonObject;
 import com.google.gson.JsonParser;
 
 public class App {
 
-    private static final String HOST = "127.0.0.1";
-    private static final int PORT = 5005; // must match --port in vision_tracker/app.py
-
-    /**
-     * One picture and the tracking data that was measured on that same picture.
-     * cleanJpeg is the same picture without hand lines. It is only decoded when text is read.
-     */
-    record HandFrame(BufferedImage image, JsonObject data, byte[] cleanJpeg) {}
-
-    /** What was found out about the selected text. */
-    record Result(String word, String meaning) {}
-
-    /** Draws the newest frame. Swing calls paintComponent after every repaint(). */
-    static class VideoPanel extends JPanel {
-        private HandFrame frame;
-        private final SelectionController selection;
-
-        VideoPanel(SelectionController selection) {
-            this.selection = selection;
-            setPreferredSize(new Dimension(640, 480));
-        }
-
-        BufferedImage currentImage() {
-            return frame == null ? null : frame.image();
-        }
-
-        void showFrame(HandFrame newFrame) {
-            frame = newFrame;
-            repaint();
-        }
-
-        @Override
-        protected void paintComponent(Graphics g) {
-            super.paintComponent(g);
-            if (frame == null) {
-                g.drawString("Waiting for Python (run app.py in vision_tracker)...", 20, 30);
-                return;
-            }
-
-            // The image is drawn at (0, 0) at full size, so Python's x and y work here unchanged.
-            g.drawImage(frame.image(), 0, 0, null);
-
-            JsonObject data = frame.data();
-            if (data.get("hand").getAsBoolean()) {
-                int x = data.get("x").getAsInt();
-                int y = data.get("y").getAsInt();
-                g.setColor(Color.RED);
-                g.fillOval(x - 8, y - 8, 16, 16);
-            }
-
-            drawSelection((Graphics2D) g);
-        }
-
-        /** Countdown number, the finger trail while drawing, and the finished box. */
-        private void drawSelection(Graphics2D g2) {
-            g2.setRenderingHint(RenderingHints.KEY_ANTIALIASING, RenderingHints.VALUE_ANTIALIAS_ON);
-            int w = frame.image().getWidth();
-            int h = frame.image().getHeight();
-
-            switch (selection.getState()) {
-                case COUNTDOWN -> {
-                    g2.setFont(new Font("SansSerif", Font.BOLD, 120));
-                    String n = String.valueOf(selection.secondsLeft());
-                    int textW = g2.getFontMetrics().stringWidth(n);
-                    g2.setColor(new Color(0, 0, 0, 120));
-                    g2.fillOval(w / 2 - 90, h / 2 - 130, 180, 180);
-                    g2.setColor(Color.WHITE);
-                    g2.drawString(n, w / 2 - textW / 2, h / 2);
-                }
-                case DRAWING -> {
-                    g2.setColor(Color.GREEN);
-                    g2.setStroke(new BasicStroke(4, BasicStroke.CAP_ROUND, BasicStroke.JOIN_ROUND));
-                    java.util.List<Point> pts = selection.getPoints();
-                    for (int i = 1; i < pts.size(); i++) {
-                        Point a = pts.get(i - 1);
-                        Point b = pts.get(i);
-                        g2.drawLine(a.x, a.y, b.x, b.y);
-                    }
-                }
-                case DONE -> {
-                    Rectangle box = selection.getBox();
-                    if (box != null) {
-                        g2.setColor(Color.CYAN);
-                        g2.setStroke(new BasicStroke(3));
-                        g2.drawRect(box.x, box.y, box.width, box.height);
-                    }
-                }
-                default -> { }
-            }
-        }
-    }
+    private static final int PORT = 5005; // same port as app.py
+    private static final String WAITING = "Waiting for Python. Run app.py in a second terminal";
 
     public String getGreeting() {
         return "Hello World!";
     }
+    public static void main(String[] args) throws InterruptedException {
+        JFrame window = new JFrame("Hand Tracking");
+        JLabel display = new JLabel("", JLabel.CENTER);
 
-    /** Reads one message: JSON, picture, clean picture. Each part starts with its length. */
-    static HandFrame readFrame(DataInputStream in) throws IOException {
-        byte[] json = readPart(in);
-        byte[] jpeg = readPart(in);
-        byte[] cleanJpeg = readPart(in);
+        SelectionController selection = new SelectionController();
+        Font font = new Font("SansSerif", Font.BOLD, 20);
 
-        JsonObject data = JsonParser.parseString(new String(json, StandardCharsets.UTF_8))
-            .getAsJsonObject();
-        return new HandFrame(ImageIO.read(new ByteArrayInputStream(jpeg)), data, cleanJpeg);
+        // tells the user what to do
+        JLabel help = new JLabel(WAITING, JLabel.CENTER);
+        help.setFont(font);
+        help.setBorder(BorderFactory.createEmptyBorder(12, 12, 12, 12));
+
+        JButton selectButton = new JButton("Start (Space)");
+        selectButton.setFont(font);
+        selectButton.addActionListener(e -> selection.press());
+
+        // lets the user pick how long they can draw
+        JComboBox<Integer> timePicker = new JComboBox<>(new Integer[] {3, 5, 10, 15, 30});
+        timePicker.setFont(font);
+        timePicker.setSelectedItem(5);
+        timePicker.addActionListener(e ->
+            selection.setDrawSeconds((Integer) timePicker.getSelectedItem()));
+
+        JLabel timeLabel = new JLabel("   Seconds to draw:");
+        timeLabel.setFont(font);
+
+        JPanel controls = new JPanel();
+        controls.add(selectButton);
+        controls.add(timeLabel);
+        controls.add(timePicker);
+
+        // the space bar does the same thing as the button
+        boolean[] spaceDown = {false}; // so holding space only counts once
+        KeyboardFocusManager.getCurrentKeyboardFocusManager().addKeyEventDispatcher(e -> {
+            if (e.getKeyCode() != KeyEvent.VK_SPACE) {
+                return false;
+            }
+            if (e.getID() == KeyEvent.KEY_PRESSED && !spaceDown[0]) {
+                selection.press();
+            }
+            spaceDown[0] = e.getID() == KeyEvent.KEY_PRESSED;
+            return true; // stops space from also clicking the button
+        });
+
+        window.add(help, BorderLayout.NORTH);
+        window.add(display);
+        // shows the part of the picture inside the box
+        JLabel preview = new JLabel("", JLabel.CENTER);
+        preview.setPreferredSize(new Dimension(240, 0)); // keeps the camera from moving
+        preview.setFont(font);
+        preview.setHorizontalTextPosition(JLabel.CENTER);
+        preview.setVerticalTextPosition(JLabel.TOP);
+        window.add(preview, BorderLayout.EAST);
+        window.add(controls, BorderLayout.SOUTH);
+        window.setSize(960, 680);
+        window.setDefaultCloseOperation(JFrame.EXIT_ON_CLOSE);
+        window.setVisible(true);
+
+        boolean toldUser = false; // so the message is only printed once
+        while (true) {
+            try (Socket socket = new Socket("127.0.0.1", PORT);
+                 DataInputStream in = new DataInputStream(
+                     new BufferedInputStream(socket.getInputStream()))) {
+
+                toldUser = false;
+                while (true) {
+                    JsonObject data = JsonParser.parseString(
+                        new String(readPart(in), StandardCharsets.UTF_8)
+                    ).getAsJsonObject();
+                    readPart(in); // picture with hand lines, only for testing
+                    BufferedImage image = ImageIO.read(new ByteArrayInputStream(readPart(in)));
+
+                    boolean hand = data.get("hand").getAsBoolean();
+                    int x = data.get("x").getAsInt();
+                    int y = data.get("y").getAsInt();
+
+                    // the button and the drawing have to run on the same thread
+                    SwingUtilities.invokeLater(() -> {
+                        // no hand, or it jumped: do not join the next point to the old line
+                        if (data.get("jump").getAsBoolean()) {
+                            selection.update(false, -1, -1, image.getWidth(), image.getHeight());
+                        }
+                        // every place the finger went since the last picture
+                        for (JsonElement p : data.getAsJsonArray("path")) {
+                            selection.update(true, p.getAsJsonArray().get(0).getAsInt(),
+                                             p.getAsJsonArray().get(1).getAsInt(),
+                                             image.getWidth(), image.getHeight());
+                        }
+
+                        selection.checkTime(image.getWidth(), image.getHeight());
+
+                        // cut out the box before anything is drawn on the picture
+                        if (selection.consumeJustFinished() && selection.getBox() != null) {
+                            BufferedImage word = cutOut(image, selection.getBox(),
+                                                        data.get("mirrored").getAsBoolean());
+                            preview.setText("Your selection:");
+                            preview.setIcon(new ImageIcon(fit(word, 220, 400)));
+                            wordSelected(word);
+                        } else if (selection.getState() != SelectionController.State.DONE) {
+                            preview.setText("");
+                            preview.setIcon(null);
+                        }
+
+                        Graphics2D g = image.createGraphics();
+                        g.setRenderingHint(RenderingHints.KEY_ANTIALIASING,
+                                           RenderingHints.VALUE_ANTIALIAS_ON);
+
+                        if (hand) {
+                            g.setColor(Color.RED);
+                            g.fillOval(x - 8, y - 8, 16, 16);
+                        }
+
+                        drawSelection(g, selection);
+                        g.dispose();
+
+                        display.setIcon(new ImageIcon(image));
+                        help.setText(helpText(selection, hand));
+                        selectButton.setText(buttonText(selection));
+                        timePicker.setEnabled(selection.getState() != SelectionController.State.DRAWING);
+                        window.setTitle(
+                            hand ? "Hand Tracking - X: " + x + " Y: " + y
+                                 : "Hand Tracking - No Hand Detected"
+                        );
+                    });
+                }
+
+            } catch (IOException e) {
+                if (!toldUser) {
+                    System.out.println(WAITING);
+                    SwingUtilities.invokeLater(() -> help.setText(WAITING));
+                    toldUser = true;
+                }
+                Thread.sleep(1000);
+            }
+        }
     }
 
+    // TEAMMATE: start here. word is the picture inside the box, the right way around.
+    // Slow work, like reading the text, should run in its own thread.
+    private static void wordSelected(BufferedImage word) {
+        System.out.println("Selected " + word.getWidth() + " x " + word.getHeight());
+    }
+
+    // copies the part inside the box, and flips it so text is not backwards
+    static BufferedImage cutOut(BufferedImage image, Rectangle box, boolean mirrored) {
+        BufferedImage part = new BufferedImage(box.width, box.height, BufferedImage.TYPE_INT_RGB);
+        Graphics2D g = part.createGraphics();
+        int left = mirrored ? box.x + box.width : box.x;
+        int right = mirrored ? box.x : box.x + box.width;
+        g.drawImage(image, 0, 0, box.width, box.height,
+                    left, box.y, right, box.y + box.height, null);
+        g.dispose();
+        return part;
+    }
+
+    // makes the picture smaller when it does not fit in the window
+    private static Image fit(BufferedImage image, int maxWidth, int maxHeight) {
+        double scale = Math.min(1, Math.min((double) maxWidth / image.getWidth(),
+                                            (double) maxHeight / image.getHeight()));
+        return image.getScaledInstance(Math.max(1, (int) (image.getWidth() * scale)),
+                                       Math.max(1, (int) (image.getHeight() * scale)),
+                                       Image.SCALE_SMOOTH);
+    }
+
+    private static String helpText(SelectionController selection, boolean hand) {
+        return switch (selection.getState()) {
+            case IDLE -> "Press Space to start";
+            case COUNTDOWN -> "Get ready! Point with your index finger";
+            case DRAWING -> (hand ? "Draw now! " : "Can't see your index finger! ")
+                + selection.drawSecondsLeft() + "s left. Press Space to finish";
+            case DONE -> selection.getBox() == null
+                ? "No box was drawn. Press Space to try again"
+                : "Done! Press Space to draw again";
+        };
+    }
+
+    private static String buttonText(SelectionController selection) {
+        return switch (selection.getState()) {
+            case IDLE, DONE -> "Start (Space)";
+            case COUNTDOWN -> "Get ready...";
+            case DRAWING -> "Finish (Space)";
+        };
+    }
+
+    // every part from python starts with its length
     private static byte[] readPart(DataInputStream in) throws IOException {
         byte[] part = new byte[in.readInt()];
         in.readFully(part);
         return part;
     }
 
-    /** Cuts the box out of the clean picture and un-mirrors it, so the text reads normally. */
-    static BufferedImage cropForReading(HandFrame frame, Rectangle box) throws IOException {
-        BufferedImage clean = ImageIO.read(new ByteArrayInputStream(frame.cleanJpeg()));
-        BufferedImage crop = new BufferedImage(box.width, box.height, BufferedImage.TYPE_INT_RGB);
-        Graphics2D g = crop.createGraphics();
-        if (frame.data().get("mirrored").getAsBoolean()) {
-            g.translate(box.width, 0);
-            g.scale(-1, 1);
-        }
-        g.drawImage(clean, -box.x, -box.y, null);
-        g.dispose();
-        return crop;
-    }
+    // draws the countdown, the finger line or the finished box
+    private static void drawSelection(Graphics2D g, SelectionController selection) {
+        g.setStroke(new BasicStroke(5, BasicStroke.CAP_ROUND, BasicStroke.JOIN_ROUND));
 
-    public static void main(String[] args) throws InterruptedException {
-        ImageIO.setUseCache(false); // decode in memory instead of through temp files
-
-        JFrame window = new JFrame("Hand Tracking");
-        SelectionController selection = new SelectionController();
-        VideoPanel panel = new VideoPanel(selection);
-
-        // Sidebar: Select button, status, and a preview of the area inside the box
-        JButton selectButton = new JButton("Select");
-        JLabel status = new JLabel("Press Select, then draw around the text.");
-        JLabel boxInfo = new JLabel(" ");
-        JLabel preview = new JLabel();
-        JPanel sidebar = new JPanel();
-        sidebar.setLayout(new BoxLayout(sidebar, BoxLayout.Y_AXIS));
-        sidebar.setBorder(BorderFactory.createEmptyBorder(12, 12, 12, 12));
-        sidebar.setPreferredSize(new Dimension(300, 480));
-        sidebar.add(selectButton);
-        sidebar.add(javax.swing.Box.createVerticalStrut(12));
-        sidebar.add(status);
-        sidebar.add(javax.swing.Box.createVerticalStrut(8));
-        sidebar.add(boxInfo);
-        sidebar.add(javax.swing.Box.createVerticalStrut(8));
-        sidebar.add(new JLabel("Selected area:"));
-        sidebar.add(preview);
-        sidebar.add(javax.swing.Box.createVerticalStrut(8));
-
-        // Shows the word, its meaning and the saved words
-        JTextArea resultText = new JTextArea();
-        resultText.setEditable(false);
-        resultText.setLineWrap(true);
-        resultText.setWrapStyleWord(true);
-        JScrollPane resultScroll = new JScrollPane(resultText);
-        resultScroll.setAlignmentX(0f);
-        sidebar.add(resultScroll);
-
-        TextReader reader = new TextReader();
-        WordExplainer explainer = new WordExplainer();
-        Speaker speaker = new Speaker();
-        VocabularyNotebook notebook = new VocabularyNotebook(Path.of("vocabulary.json"));
-        try {
-            notebook.load();
-        } catch (Exception e) {
-            System.out.println("Could not load the saved words: " + e);
-        }
-        resultText.setText(notebookText(notebook));
-
-        selectButton.addActionListener(e -> {
-            selection.start();
-            preview.setIcon(null);
-            boxInfo.setText(" ");
-        });
-
-        SwingUtilities.invokeLater(() -> {
-            window.setLayout(new BorderLayout());
-            window.add(panel, BorderLayout.CENTER);
-            window.add(sidebar, BorderLayout.EAST);
-            window.pack();
-            window.setDefaultCloseOperation(JFrame.EXIT_ON_CLOSE);
-            window.setVisible(true);
-        });
-
-        // This thread only waits for data. All drawing happens on Swing's own thread.
-        while (true) {
-            try (Socket socket = new Socket(HOST, PORT);
-                 DataInputStream in = new DataInputStream(
-                     new BufferedInputStream(socket.getInputStream()))) {
-                while (true) {
-                    HandFrame frame = readFrame(in);
-                    SwingUtilities.invokeLater(() -> {
-                        JsonObject data = frame.data();
-                        selection.update(data.get("hand").getAsBoolean(),
-                                         data.get("x").getAsInt(), data.get("y").getAsInt(),
-                                         frame.image().getWidth(), frame.image().getHeight());
-                        panel.showFrame(frame);
-                        window.setTitle(titleFor(data));
-                        status.setText(statusFor(selection));
-
-                        if (selection.consumeJustFinished()) {
-                            Rectangle box = selection.getBox();
-                            if (box == null) {
-                                boxInfo.setText("No box. Keep your hand in view and try again.");
-                            } else {
-                                boxInfo.setText("Box: x=" + box.x + " y=" + box.y
-                                        + " w=" + box.width + " h=" + box.height);
-                                try {
-                                    BufferedImage crop = cropForReading(frame, box);
-                                    preview.setIcon(new ImageIcon(crop));
-                                    selectButton.setEnabled(false); // one word at a time
-                                    lookUp(crop, reader, explainer, speaker, notebook,
-                                           resultText, () -> selectButton.setEnabled(true));
-                                } catch (IOException e) {
-                                    boxInfo.setText("Could not cut out the box: " + e.getMessage());
-                                }
-                            }
-                        }
-                    });
-                }
-            } catch (IOException e) {
-                System.out.println("Waiting for Python on port " + PORT + "...");
-                Thread.sleep(1000);
+        switch (selection.getState()) {
+            case COUNTDOWN -> {
+                g.setColor(Color.WHITE);
+                g.setFont(new Font("SansSerif", Font.BOLD, 120));
+                g.drawString("" + selection.secondsLeft(), 285, 280);
             }
-        }
-    }
-
-    /**
-     * Read -> explain -> save -> show -> speak. This can take a few seconds, so a SwingWorker
-     * runs it in the background and the video keeps moving.
-     */
-    private static void lookUp(BufferedImage crop, TextReader reader, WordExplainer explainer,
-                               Speaker speaker, VocabularyNotebook notebook,
-                               JTextArea resultText, Runnable whenDone) {
-        resultText.setText("Reading...");
-        new SwingWorker<Void, Result>() {
-            @Override
-            protected Void doInBackground() throws Exception {
-                String word = reader.read(crop);
-                if (word.isBlank()) {
-                    publish(new Result("", ""));
-                    return null;
+            case DRAWING -> {
+                g.setColor(Color.GREEN);
+                List<Point> points = selection.getPoints();
+                for (int i = 1; i < points.size(); i++) {
+                    Point a = points.get(i - 1);
+                    Point b = points.get(i);
+                    if (!selection.startsNewLine(i)) {
+                        g.drawLine(a.x, a.y, b.x, b.y);
+                    }
                 }
-                String meaning = explainer.explain(word);
-                if (!meaning.isBlank()) {
-                    notebook.add(word, meaning);
-                }
-                publish(new Result(word, meaning));
-                speaker.speak(word + ". " + meaning);
-                return null;
             }
-
-            @Override
-            protected void process(java.util.List<Result> results) {
-                Result r = results.get(results.size() - 1);
-                String text;
-                if (r.word().isBlank()) {
-                    text = "No text found. (Is TextReader finished?)";
-                } else if (r.meaning().isBlank()) {
-                    text = r.word() + "\n\nNo meaning found. (Is WordExplainer finished?)";
-                } else {
-                    text = r.word() + "\n\n" + r.meaning();
+            case DONE -> {
+                Rectangle box = selection.getBox();
+                if (box != null) {
+                    g.setColor(Color.CYAN);
+                    g.drawRect(box.x, box.y, box.width, box.height);
                 }
-                resultText.setText(text + "\n\n" + notebookText(notebook));
-                resultText.setCaretPosition(0);
             }
-
-            @Override
-            protected void done() {
-                try {
-                    get(); // throws if something went wrong in the background
-                } catch (Exception e) {
-                    resultText.append("\n\nSomething went wrong: " + e.getMessage());
-                    e.printStackTrace();
-                }
-                whenDone.run();
-            }
-        }.execute();
-    }
-
-    private static String notebookText(VocabularyNotebook notebook) {
-        StringBuilder text = new StringBuilder("My words:");
-        for (VocabularyNotebook.Entry entry : notebook.getEntries()) {
-            text.append("\n- ").append(entry.word());
+            default -> { }
         }
-        return text.toString();
-    }
-
-    private static String statusFor(SelectionController selection) {
-        return switch (selection.getState()) {
-            case IDLE -> "Press Select, then draw around the text.";
-            case COUNTDOWN -> "Get ready... " + selection.secondsLeft();
-            case DRAWING -> "Draw around the text! " + selection.drawSecondsLeft() + "s left";
-            case DONE -> "Done. Press Select to draw again.";
-        };
-    }
-
-    private static String titleFor(JsonObject data) {
-        if (!data.get("hand").getAsBoolean()) {
-            return "Hand Tracking - No Hand Detected";
-        }
-        return "Hand Tracking - X: " + data.get("x").getAsInt() + " Y: " + data.get("y").getAsInt();
     }
 }

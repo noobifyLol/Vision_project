@@ -4,6 +4,7 @@ import csv
 import copy
 import argparse
 import itertools
+import warnings
 from math import degrees
 from collections import Counter
 from collections import deque
@@ -12,12 +13,20 @@ import cv2 as cv
 import numpy as np
 
 from utils import CvFpsCalc
+from utils.finger_path import FingerTracker
+from utils.hand_area import HandFollower
 from utils.stream import JavaStreamer, LatestFrameCamera
 from utils.utils import rotate_and_crop_rectangle
 from model import PalmDetection
 from model import HandLandmark
 from model import KeyPointClassifier
 from model import PointHistoryClassifier
+
+
+# This laptop has no NVIDIA graphics card, so the models use the CPU. That is fine.
+warnings.filterwarnings('ignore', message='Specified provider')
+
+CAMERA_HELP = 'No picture from the camera. Close other apps that use it, or try --device 1'
 
 
 def get_args():
@@ -54,13 +63,20 @@ def get_args():
         '--min_detection_confidence',
         help='min_detection_confidence',
         type=float,
-        default=0.6,
+        default=0.15,
     )
     parser.add_argument(
         '-dif',
         '--disable_image_flip',
         help='disable image flip',
         action='store_true',
+    )
+    parser.add_argument(
+        '-mhs',
+        '--min_hand_size',
+        help='ignore hands smaller than this many pixels, such as faces in the background',
+        type=int,
+        default=165,
     )
     parser.add_argument(
         '-p',
@@ -102,7 +118,11 @@ def main():
     ]
 
     # カメラ準備 ###############################################################
+    print('Opening the camera. This can take a while, please wait...', flush=True)
     cap = cv.VideoCapture(cap_device)
+    if not cap.isOpened():
+        print(CAMERA_HELP)
+        return
     cap.set(cv.CAP_PROP_FRAME_WIDTH, cap_width)
     cap.set(cv.CAP_PROP_FRAME_HEIGHT, cap_height)
     cap_fps = cap.get(cv.CAP_PROP_FPS)
@@ -116,6 +136,7 @@ def main():
             frameSize=(cap_width, cap_height),
         )
 
+    print('Loading the AI models...', flush=True)
     # モデルロード #############################################################
     palm_detection = PalmDetection(score_threshold=min_detection_confidence)
     hand_landmark = HandLandmark()
@@ -169,7 +190,8 @@ def main():
     if not args.image:
         cap = LatestFrameCamera(cap)
     streamer = JavaStreamer(port=args.port)
-    tip_trackid = None  # the hand the red dot is following
+    finger_tracker = FingerTracker()  # follows one fingertip
+    hand_follower = HandFollower(args.min_hand_size)  # helps when the palm detector misses the hand
 
     mode = 0
     wh_ratio = cap_width / cap_height
@@ -178,6 +200,8 @@ def main():
     prev_number = -1
     image = None
 
+    print('Ready! Now start the Java app in a second terminal. Press Esc in the video window to stop.',
+          flush=True)
     while True:
         fps = cvFpsCalc.get()
 
@@ -190,15 +214,26 @@ def main():
         # カメラキャプチャ #####################################################
         ret, image = cap.read()
         if not ret:
+            if not args.image:
+                print(CAMERA_HELP)
             break
         image = image if args.disable_image_flip else cv.flip(image, 1) # ミラー表示
         debug_image = copy.deepcopy(image)
-        tips = {}  # {trackid: index fingertip [x, y]}
+        found_hands = []  # 21 points of every hand in this frame
         # 検出実施 #############################################################
 
         # ============================================================= PalmDetection
         # ハンドディテクション - シングルバッチ処理
         hands = palm_detection(image)
+        # Faces far from the camera can look like small hands, so skip small ones.
+        hands = [hand for hand in hands if hand[0] * cap_width >= args.min_hand_size]
+        # The palm detector often misses a hand that points sideways, so also look
+        # where the hand was a moment ago.
+        new_frames = getattr(cap, 'skipped', [])
+        if not args.disable_image_flip:
+            new_frames = [cv.flip(frame, 1) for frame in new_frames]
+        new_frames = [*new_frames, image]
+        hands = hand_follower.add_missed(new_frames, hands)
         # hand: sqn_rr_size, rotation, sqn_rr_center_x, sqn_rr_center_y
 
         rects = []
@@ -356,7 +391,7 @@ def main():
                 pre_processed_point_histories = []
                 for (trackid, x1y1), landmark, rotated_image_size_leftright, not_rotate_rect in \
                     zip(palm_trackid_box_x1y1s.items(), hand_landmarks, rotated_image_size_leftrights, not_rotate_rects):
-                    tips[trackid] = landmark[8]
+                    found_hands.append(landmark)
                     x1, y1 = x1y1
                     rotated_image_width, _, left_hand_0_or_right_hand_1 = rotated_image_size_leftright
                     thick_coef = rotated_image_width / 400
@@ -536,15 +571,16 @@ def main():
         if video_writer:
             video_writer.write(debug_image)
 
-        # Keep following the same hand; only switch when that hand is gone.
-        if tip_trackid not in tips:
-            tip_trackid = min(tips) if tips else None
-        tip = tips.get(tip_trackid)
+        # Follow one fingertip, also through the frames the AI skipped.
+        hand_follower.seen(found_hands)
+        tip, path, jump = finger_tracker.update(new_frames, found_hands)
 
         point_data = {
             "hand": tip is not None,
             "x": int(tip[0]) if tip is not None else -1,
             "y": int(tip[1]) if tip is not None else -1,
+            "path": path,  # every fingertip position since the last message
+            "jump": jump,  # True: do not join the path to the old line
             "mirrored": not args.disable_image_flip  # Java flips text back before reading it
         }
         streamer.send(debug_image, point_data, clean_image=image)
@@ -790,4 +826,7 @@ def draw_info(image, fps, mode, number, auto):
 
 
 if __name__ == '__main__':
-    main()
+    try:
+        main()
+    except KeyboardInterrupt:
+        print('Stopped with Ctrl+C.')

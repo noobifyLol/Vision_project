@@ -4,5 +4,5 @@
 # Ignore Gradle build output directory
 build
 
-# The reader's personal word list
-vocabulary.json
+# Private notes, only on this laptop
+.env

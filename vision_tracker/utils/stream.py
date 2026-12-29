@@ -7,17 +7,22 @@ import json
 import socket
 import struct
 import threading
+from collections import deque
 
 import cv2 as cv
 
 
 class LatestFrameCamera(object):
-    """Drop-in for cv.VideoCapture.read() that never returns an old, queued frame."""
+    """Drop-in for cv.VideoCapture.read() that never returns an old, queued frame.
+
+    skipped holds the frames between the last two read() calls (at most 30).
+    """
 
     def __init__(self, cap):
         self._cap = cap
         self._cond = threading.Condition()
-        self._frame = None
+        self._frames = deque(maxlen=31)
+        self.skipped = []
         self._ok = True
         self._running = True
         self._thread = threading.Thread(target=self._loop, daemon=True)
@@ -28,7 +33,8 @@ class LatestFrameCamera(object):
             ok, frame = self._cap.read()
             with self._cond:
                 self._ok = ok
-                self._frame = frame
+                if ok:
+                    self._frames.append(frame)
                 self._cond.notify()
             if not ok:
                 break
@@ -36,9 +42,12 @@ class LatestFrameCamera(object):
     def read(self):
         """Wait for a frame that has not been returned yet."""
         with self._cond:
-            self._cond.wait_for(lambda: self._frame is not None or not self._ok)
-            frame, self._frame = self._frame, None
-            return self._ok, frame
+            self._cond.wait_for(lambda: self._frames or not self._ok)
+            if not self._ok:
+                return False, None
+            *self.skipped, frame = self._frames
+            self._frames.clear()
+            return True, frame
 
     def release(self):
         self._running = False

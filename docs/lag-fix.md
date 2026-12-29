@@ -40,7 +40,7 @@ try (Socket socket = new Socket(HOST, PORT);
      DataInputStream in = new DataInputStream(
          new BufferedInputStream(socket.getInputStream()))) {
     while (true) {
-        HandFrame frame = readFrame(in); // picture + data together
+        // the data and the picture are read together with readPart(in)
         ...
     }
 }
@@ -57,9 +57,9 @@ One message looks like this:
 | JPEG length | 4 bytes (`readInt()`) |
 | JPEG picture | that many bytes |
 
-A clean picture was added to the message later. See [final-project-files.md](final-project-files.md).
+A clean picture was added to the message later. It has no hand lines on it and will be used to read the text inside the box.
 
-The Python side is `JavaStreamer` in `vision_tracker/utils/stream.py`. The Java side is `readFrame` in `App.java`.
+The Python side is `JavaStreamer` in `vision_tracker/utils/stream.py`. The Java side is `readPart` in `App.java`.
 
 ## Fix 2: stop the AI models fighting over the CPU
 
